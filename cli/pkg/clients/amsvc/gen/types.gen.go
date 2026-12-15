@@ -8317,6 +8317,12 @@ type StopMonitorParams struct {
 	Project ObservabilityProject `form:"project" json:"project"`
 }
 
+// CreateSpanKeyParams defines parameters for CreateSpanKey.
+type CreateSpanKeyParams struct {
+	// Project Project handle.
+	Project string `form:"project" json:"project"`
+}
+
 // ListEvaluatorsParams defines parameters for ListEvaluators.
 type ListEvaluatorsParams struct {
 	// Limit How many to return, at most 100.
@@ -8670,6 +8676,9 @@ type CreateMonitorJSONRequestBody = CreateMonitorRequest
 
 // UpdateMonitorJSONRequestBody defines body for UpdateMonitor for application/json ContentType.
 type UpdateMonitorJSONRequestBody = UpdateMonitorRequest
+
+// CreateSpanKeyJSONRequestBody defines body for CreateSpanKey for application/json ContentType.
+type CreateSpanKeyJSONRequestBody = TokenRequest
 
 // CreateEvaluatorJSONRequestBody defines body for CreateEvaluator for application/json ContentType.
 type CreateEvaluatorJSONRequestBody = CreateEvaluatorRequest

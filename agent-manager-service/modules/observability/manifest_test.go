@@ -69,3 +69,11 @@ func TestEvaluationGrants(t *testing.T) {
 		t.Errorf("grants to %d roles, want 4", len(grants))
 	}
 }
+
+// TestSpanKeysNeedTheAgentKeyPermission: the span key route checks the core
+// permission the core's agent key route checks.
+func TestSpanKeysNeedTheAgentKeyPermission(t *testing.T) {
+	if permAgentTokenManage != string(rbac.AgentTokenManage) {
+		t.Errorf("the span key route checks %q, the agent key route %q", permAgentTokenManage, rbac.AgentTokenManage)
+	}
+}
