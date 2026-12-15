@@ -432,7 +432,7 @@ func TestObservabilityAgentDeleteDeletesItsMonitors(t *testing.T) {
 	assert.Zero(t, count("mod_observability_monitor_evaluators", w.a.id))
 	assert.Equal(t, int64(1), count("mod_observability_monitors", w.b.id), "another organization's agent keeps its monitor")
 	assert.Equal(t, int64(1), count("mod_observability_monitor_evaluators", w.b.id))
-	eventually(t, "the span delete queued", func() bool { return count("mod_observability_span_deletes", w.a.id) == 1 })
+	eventually(t, "the agent.deleted message queued", func() bool { _, ok := w.waitingDeletes(t)[w.a.id]; return ok })
 
 	// With the module off, an agent's delete still deletes its monitors.
 	w = w.restart()
@@ -441,5 +441,5 @@ func TestObservabilityAgentDeleteDeletesItsMonitors(t *testing.T) {
 	assert.Zero(t, count("mod_observability_monitors", w.b.id), "deleted while the module is off")
 	assert.Zero(t, count("mod_observability_monitor_evaluators", w.b.id))
 	w = w.restart(observability.Name)
-	eventually(t, "the span delete queued once the module is on", func() bool { return count("mod_observability_span_deletes", w.b.id) == 1 })
+	eventually(t, "the agent.deleted message queued once the module is on", func() bool { _, ok := w.waitingDeletes(t)[w.b.id]; return ok })
 }
