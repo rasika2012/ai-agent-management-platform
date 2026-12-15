@@ -20,7 +20,7 @@ import type {
   JudgeConnectionRequest,
   JudgeConnectionResponse,
 } from "@agent-management-platform/types";
-import { httpGET, httpPUT, SERVICE_BASE, nullIfNotFound } from "../../shared/utils";
+import { httpGET, httpPUT, nullIfNotFound, SERVICE_BASE } from "../../shared/utils";
 
 /** The organization's LLM judge connection; the organization comes from the token. */
 const JUDGE_CONNECTION = `${SERVICE_BASE}/observability/judge-connection`;
