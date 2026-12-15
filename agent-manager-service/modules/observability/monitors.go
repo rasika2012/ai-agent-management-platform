@@ -31,6 +31,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/wso2/agent-manager/agent-manager-service/modkit"
+	"github.com/wso2/agent-manager/agent-manager-service/modules/observability/obsproto"
 	"github.com/wso2/agent-manager/agent-manager-service/pkg/dberr"
 	"github.com/wso2/agent-manager/agent-manager-service/pkg/dbx"
 )
@@ -260,7 +261,10 @@ func (e evaluation) createMonitor(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
-		return insertMonitorEvaluators(tx, row, req.Evaluators)
+		if err := insertMonitorEvaluators(tx, row, req.Evaluators); err != nil {
+			return err
+		}
+		return e.copy.changed(ctx, tx, row.OrgID, obsproto.SettingMonitor, row.ID)
 	})
 	if dberr.IsDuplicateKey(err) {
 		writeError(w, http.StatusConflict, "the agent already has a monitor "+row.Name)
@@ -273,6 +277,7 @@ func (e evaluation) createMonitor(w http.ResponseWriter, r *http.Request) {
 	if e.refused(w, r, "creating the monitor", err) {
 		return
 	}
+	e.copy.hub.nudge()
 	auditMonitor(r, t, row, req.Evaluators)
 	e.writeMonitor(w, r, http.StatusCreated, t, row)
 }
@@ -343,7 +348,7 @@ func (e evaluation) updateMonitor(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		row = saved
-		return nil
+		return e.copy.changed(ctx, tx, row.OrgID, obsproto.SettingMonitor, row.ID)
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		writeError(w, http.StatusNotFound, "monitor not found")
@@ -356,6 +361,7 @@ func (e evaluation) updateMonitor(w http.ResponseWriter, r *http.Request) {
 	if req.Evaluators != nil {
 		evals = *req.Evaluators
 	}
+	e.copy.hub.nudge()
 	auditMonitor(r, t, row, evals)
 	e.writeMonitor(w, r, http.StatusOK, t, row)
 }
@@ -386,23 +392,48 @@ func (e evaluation) deleteMonitor(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := e.db().WithContext(r.Context()).Where("org_id = ? AND id = ?", row.OrgID, row.ID).Delete(&monitorRow{}).Error
+	ctx := r.Context()
+	err := e.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("org_id = ? AND id = ?", row.OrgID, row.ID).Delete(&monitorRow{}).Error; err != nil {
+			return err
+		}
+		return e.copy.changed(ctx, tx, row.OrgID, obsproto.SettingMonitor, row.ID)
+	})
 	if err != nil {
 		e.fail(w, r, "deleting the monitor", err)
 		return
 	}
+	e.copy.hub.nudge()
 	auditMonitor(r, t, row, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // deleteAgentMonitors is the delete hook that deletes a deleted agent's monitors in the delete's transaction.
-func deleteAgentMonitors(_ context.Context, req modkit.HookRequest) error {
-	return deleteMonitorsOf(req.Tx, req.OrgID, req.ID)
+func deleteAgentMonitors(ctx context.Context, req modkit.HookRequest) error {
+	return deleteMonitorsOf(ctx, req.Tx, req.OrgID, req.ID)
 }
 
-// deleteMonitorsOf deletes an agent's monitors; their evaluators go with them.
-func deleteMonitorsOf(db *gorm.DB, orgID, agentID string) error {
-	return db.Where("org_id = ? AND agent_id = ?", orgID, agentID).Delete(&monitorRow{}).Error
+// deleteMonitorsOf deletes an agent's monitors, their evaluators going with them, and queues each one's change in tx,
+// so the plane's copy drops it. It needs no running hub: queueing only writes the message, which waits for the plane.
+func deleteMonitorsOf(ctx context.Context, tx *gorm.DB, orgID, agentID string) error {
+	var ids []string
+	q := tx.Model(&monitorRow{}).Where("org_id = ? AND agent_id = ?", orgID, agentID)
+	if err := q.Order("id").Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if err := tx.Where("org_id = ? AND agent_id = ?", orgID, agentID).Delete(&monitorRow{}).Error; err != nil {
+		return err
+	}
+	changes := settingsCopy{hub: &hub{}}
+	for _, id := range ids {
+		if err := changes.changed(ctx, tx, orgID, obsproto.SettingMonitor, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // startMonitor serves POST .../{monitorName}/start: a stopped future monitor is stored as started.
@@ -425,19 +456,26 @@ func (e evaluation) setStarted(w http.ResponseWriter, r *http.Request, on bool) 
 		writeError(w, http.StatusBadRequest, "only a future monitor can be started or stopped")
 		return
 	}
-	now := dbx.Now()
-	res := e.db().WithContext(r.Context()).Model(&monitorRow{}).
-		Where("org_id = ? AND id = ? AND started = ?", row.OrgID, row.ID, !on).
-		Updates(map[string]any{"started": on, "updated_at": now})
-	if res.Error != nil {
-		e.fail(w, r, "changing the monitor", res.Error)
+	ctx, now := r.Context(), dbx.Now()
+	changed := false
+	err := e.db().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&monitorRow{}).Where("org_id = ? AND id = ? AND started = ?", row.OrgID, row.ID, !on).
+			Updates(map[string]any{"started": on, "updated_at": now})
+		if changed = res.RowsAffected > 0; res.Error != nil || !changed {
+			return res.Error
+		}
+		return e.copy.changed(ctx, tx, row.OrgID, obsproto.SettingMonitor, row.ID)
+	})
+	if err != nil {
+		e.fail(w, r, "changing the monitor", err)
 		return
 	}
-	if res.RowsAffected == 0 {
+	if !changed {
 		state := map[bool]string{true: "started", false: "stopped"}[on]
 		writeError(w, http.StatusConflict, "the monitor is already "+state)
 		return
 	}
+	e.copy.hub.nudge()
 	row.Started, row.UpdatedAt = on, now
 	auditMonitor(r, t, row, nil)
 	e.writeMonitor(w, r, http.StatusOK, t, row)
