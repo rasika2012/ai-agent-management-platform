@@ -36,7 +36,7 @@ const isColumn = (panel?: ExternalComponentModule) =>
  * Lays the panels out in rows: consecutive half-width panels pair into one row (a lone
  * one fills its row); consecutive "main" and "side" panels that name the same `row`
  * share one (without a `row`, a run of "main" panels and the run of "side" panels after
- * it do); anything else takes a row of its own.
+ * it do), the side ones in cards (see toCards); anything else takes a row of its own.
  */
 function toRows(panels: ExternalComponentModule[]): Row[] {
   const rows: Row[] = [];
@@ -79,6 +79,30 @@ const HIDE_EMPTY_SX = {
   "& > :empty": { display: "none" },
   "&:not(:has(> :not(:empty)))": { display: "none" },
 } as const;
+
+/** Side panels in cards: neighbours naming the same `card` share one, others get one each. */
+function toCards(panels: ExternalComponentModule[]): ExternalComponentModule[][] {
+  const cards: ExternalComponentModule[][] = [];
+  for (const panel of panels) {
+    const last = cards[cards.length - 1];
+    if (panel.card !== undefined && last?.[0].card === panel.card) last.push(panel);
+    else cards.push([panel]);
+  }
+  return cards;
+}
+
+// The side column holds cards, which hold the panels' wrappers: hidden when no wrapper in
+// any of its cards has content.
+const HIDE_EMPTY_COLUMN_SX = {
+  "&:not(:has(> * > :not(:empty)))": { display: "none" },
+} as const;
+
+/**
+ * A side card section's padding, in spacing units: what a section's full-width footer
+ * (see OverviewEmptyState) reaches past to meet the card's edges.
+ */
+export const OVERVIEW_SECTION_PX = 2.5;
+export const OVERVIEW_SECTION_PY = 2;
 
 // Stacked on narrow screens; two thirds and one third side by side from md up.
 const columnFlex = (grow: number) => ({ xs: "none", md: `${grow} 1 0` });
@@ -154,26 +178,43 @@ export function OverviewPanels<P extends object>({
               </Box>
             )}
             {row.side.length > 0 && (
-              // One card; each panel is a section of it, divided from the one above.
-              <Card
-                variant="outlined"
+              // A stack of cards; the panels sharing a card are its sections, each
+              // divided from the one above.
+              <Box
                 data-testid="overview-side-column"
                 sx={{
-                  ...NESTED_CARD_SX,
                   flex: columnFlex(1),
                   minWidth: 0,
                   display: "flex",
                   flexDirection: "column",
-                  ...HIDE_EMPTY_SX,
-                  "& > :not(:empty) ~ :not(:empty)": { borderTop: 1, borderColor: "divider" },
+                  gap: 2,
+                  ...HIDE_EMPTY_COLUMN_SX,
                 }}
               >
-                {row.side.map((panel) => (
-                  <Box key={panel.moduleName} sx={{ px: 2.5, py: 2 }}>
-                    {render(panel)}
-                  </Box>
+                {toCards(row.side).map((card) => (
+                  <Card
+                    key={rowKey(card)}
+                    variant="outlined"
+                    data-testid="overview-side-card"
+                    sx={{
+                      ...NESTED_CARD_SX,
+                      display: "flex",
+                      flexDirection: "column",
+                      ...HIDE_EMPTY_SX,
+                      "& > :not(:empty) ~ :not(:empty)": { borderTop: 1, borderColor: "divider" },
+                    }}
+                  >
+                    {card.map((panel) => (
+                      <Box
+                        key={panel.moduleName}
+                        sx={{ px: OVERVIEW_SECTION_PX, py: OVERVIEW_SECTION_PY }}
+                      >
+                        {render(panel)}
+                      </Box>
+                    ))}
+                  </Card>
                 ))}
-              </Card>
+              </Box>
             )}
           </Box>
         );
